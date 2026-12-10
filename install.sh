@@ -504,13 +504,14 @@ $DOCKER pull --platform "$PLATFORM" "$UPDATER_IMAGE" || {
   echo "       Nothing has changed on this node — the release is staged but not promoted." >&2
   exit 1
 }
-# The opt-in Live Views sidecar (LIVE_VIEW_PLAN.md), inside the same login window. Whether
-# this node wants it is only knowable from the env of the release being replaced
-# (EYES_LIVE_CAPTURE_ENABLED, delivered by /config at the last bump/install): /config for THIS
+# The Live Views sidecar (LIVE_VIEW_PLAN.md), inside the same login window. ON by default on
+# every node; only an explicit EYES_LIVE_CAPTURE_ENABLED=false/0/no/off turns it off. Whether
+# this node turned it off is only knowable from the env of the release being replaced
+# (delivered by /config at the last bump/install): /config for THIS
 # install is fetched below, after the credential is gone. Never fatal: the installer is the
 # floor, and the updater's next bump pulls and starts the sidecar anyway.
 live_capture_wanted() {
-  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in 1|true|yes|on) return 0 ;; *) return 1 ;; esac
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in 0|false|no|off) return 1 ;; *) return 0 ;; esac
 }
 LIVE_CAPTURE_IMAGE="$IMAGE_REPO/eyes-live-capture:$VERSION"
 if live_capture_wanted "$(prior_env_value EYES_LIVE_CAPTURE_ENABLED)"; then
@@ -753,7 +754,7 @@ echo "==> Starting the stack…"
 $DOCKER compose -f "$CURRENT_LINK/docker-compose.yml" --env-file "$CURRENT_LINK/env" up -d
 
 # The sidecar sits behind a compose profile, so a plain `up -d` never starts it; name it
-# when this release's env (post-/config) opts in and its image is on the box. Never fatal.
+# unless this release's env (post-/config) turns it off, when its image is on the box. Never fatal.
 if live_capture_wanted "$(sed -n 's/^EYES_LIVE_CAPTURE_ENABLED=//p' "$ENV_FILE" | tail -n1)"; then
   if $DOCKER image inspect "$LIVE_CAPTURE_IMAGE" >/dev/null 2>&1; then
     $DOCKER compose -f "$CURRENT_LINK/docker-compose.yml" --env-file "$CURRENT_LINK/env" \
