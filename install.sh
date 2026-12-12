@@ -120,6 +120,10 @@
 #   units, the script they run and their EnvironmentFile; default /etc/systemd/system,
 #   /usr/local/lib/eyes and /etc/eyes. Redirect them at a writable tree to install the units
 #   without root — which is also how the suite exercises this step).
+#   EYES_CLOUD_HOST=1 (a Cloud Eyes node on a cloud VM, deploy/cloud-node/README.md): skip the
+#   nightly MACHINE reboot (the VMS relay on the same host must not go down nightly; the boot
+#   bring-up unit is still installed), the independent tailnet path, the riseops account and the
+#   thermald fix (a VM reached by its own SSH keys, no vendor tailnet, no thermald).
 #   EYES_RISEOPS_USER / EYES_SSHD_CONF_DIR / EYES_RISEOPS_HOME (step 9's account name, the
 #   sshd drop-in directory and that account's home. Redirect the last two at a writable tree
 #   to exercise step 9 without root — which is how the suite tests it).
@@ -514,7 +518,13 @@ live_capture_wanted() {
   case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in 0|false|no|off) return 1 ;; *) return 0 ;; esac
 }
 LIVE_CAPTURE_IMAGE="$IMAGE_REPO/eyes-live-capture:$VERSION"
-if live_capture_wanted "$(prior_env_value EYES_LIVE_CAPTURE_ENABLED)"; then
+# A Cloud Eyes node's `vms-scraper` (profile in COMPOSE_PROFILES) runs from the same image, so it is
+# pulled for that node too, whatever its Live Views switch says (deploy/cloud-node/README.md).
+scraper_wanted() {
+  case ",$(printf '%s' "$1" | tr -d '[:space:]')," in *,vms-scraper,*) return 0 ;; *) return 1 ;; esac
+}
+if live_capture_wanted "$(prior_env_value EYES_LIVE_CAPTURE_ENABLED)" \
+   || scraper_wanted "$(prior_env_value COMPOSE_PROFILES)"; then
   echo "==> Live capture is enabled on this node: pulling $LIVE_CAPTURE_IMAGE ..."
   $DOCKER pull --platform "$PLATFORM" "$LIVE_CAPTURE_IMAGE" \
     || echo "WARNING: could not pull $LIVE_CAPTURE_IMAGE; the live-capture sidecar will not start until a bump pulls it." >&2
@@ -663,13 +673,15 @@ if $DOCKER run --rm --platform "$PLATFORM" -v "$IDENTITY_DIR:/app/identity:ro" \
   }
   # Flatten {"env": {...}} into KEY=VALUE lines. sed over a flat one-level object: the env
   # map is strings only (device_config.resolve stringifies), so there is no nesting to
-  # mis-parse — and this keeps python off the host requirement list.
+  # mis-parse — and this keeps python off the host requirement list. Entries are split on
+  # `","` (a quote, a comma, a quote), not on every comma: a value may hold commas
+  # (COMPOSE_PROFILES=vms-scraper,local-sink on a Cloud Eyes node).
   CONFIG_ENV="$RELEASE_DIR/.config-env"
   : > "$CONFIG_ENV"
   chmod 600 "$CONFIG_ENV"
   printf '%s' "$CONFIG_JSON" \
     | sed -n 's/.*"env"[[:space:]]*:[[:space:]]*{\([^}]*\)}.*/\1/p' \
-    | tr ',' '\n' \
+    | awk '{ gsub(/",[ \t]*"/, "\"\n\""); print }' \
     | sed -n 's/^[[:space:]]*"\([A-Za-z_][A-Za-z0-9_]*\)"[[:space:]]*:[[:space:]]*"\(.*\)"[[:space:]]*$/\1=\2/p' \
     >> "$CONFIG_ENV"
 
@@ -732,6 +744,31 @@ else
   echo "WARNING: no device identity, so no /config fetch. The stack will start with only" >&2
   echo "         node-local env — no ingest credential — and the metadata boot-fetch will" >&2
   echo "         PARK. Enroll the node, then re-run install.sh." >&2
+fi
+
+# ── 4b. The node-local env file of a Cloud Eyes node (deploy/cloud-node/README.md) ──
+# EYES_LOCAL_ENV_FILE (node_env) names a file in $EYES_HOME that compose loads into every app
+# container (`env_file:` in docker-compose.yml, resolved next to the spec). It carries the local
+# sink's bearer, so it never travels through /config: copy it into the release like the updater
+# does. Named but missing is FATAL here, before anything is promoted or started: such a node must
+# never run without it (compose would refuse anyway; this says why). Unset on factory nodes.
+LOCAL_ENV_NAME="$(sed -n 's/^EYES_LOCAL_ENV_FILE=//p' "$ENV_FILE" | tail -n1)"
+if [[ -n "$LOCAL_ENV_NAME" ]]; then
+  case "$LOCAL_ENV_NAME" in
+    */*|.*|env|docker-compose.yml)
+      echo "ERROR: EYES_LOCAL_ENV_FILE=$LOCAL_ENV_NAME must be a plain file name in $EYES_HOME." >&2
+      exit 1 ;;
+  esac
+  if [[ ! -f "$EYES_HOME/$LOCAL_ENV_NAME" ]]; then
+    echo "ERROR: this node's config names EYES_LOCAL_ENV_FILE=$LOCAL_ENV_NAME, but" >&2
+    echo "       $EYES_HOME/$LOCAL_ENV_NAME does not exist. It routes a Cloud Eyes node's output to" >&2
+    echo "       its local sink; the node must not start without it. Nothing was started." >&2
+    echo "       Write it first (deploy/cloud-node/bring-up.sh), then re-run install.sh." >&2
+    exit 1
+  fi
+  cp "$EYES_HOME/$LOCAL_ENV_NAME" "$RELEASE_DIR/$LOCAL_ENV_NAME"
+  chmod 600 "$RELEASE_DIR/$LOCAL_ENV_NAME"
+  echo "==> Copied the node-local env file $LOCAL_ENV_NAME into the release."
 fi
 
 # 5. Promote the staged release, then launch.
@@ -1287,8 +1324,15 @@ EYES_NIGHTLY_REBOOT_TIMER
   $AS_ROOT systemctl daemon-reload || return 1
   # `enable` is a symlink at a fixed path and the unit files are rewritten wholesale, so a
   # reinstall converges rather than accumulating.
-  $AS_ROOT systemctl enable eyes-nightly-reboot.timer || return 1
-  $AS_ROOT systemctl start eyes-nightly-reboot.timer || return 1
+  if [[ "${EYES_CLOUD_HOST:-}" == "1" ]]; then
+    # A Cloud Eyes node: the VMS relay on this host must not go down nightly. The bring-up unit
+    # stays; the timer is disabled (and stopped) in case an earlier install enabled it.
+    $AS_ROOT systemctl disable --now eyes-nightly-reboot.timer >/dev/null 2>&1 || true
+    echo "==> EYES_CLOUD_HOST=1: NO nightly reboot on this host (eyes-nightly-reboot.timer disabled)."
+  else
+    $AS_ROOT systemctl enable eyes-nightly-reboot.timer || return 1
+    $AS_ROOT systemctl start eyes-nightly-reboot.timer || return 1
+  fi
   $AS_ROOT systemctl enable eyes-stack.service || return 1
 
   # Starting the boot unit NOW is a proof, not part of the installation: it runs the same
@@ -1308,6 +1352,9 @@ EYES_NIGHTLY_REBOOT_TIMER
     echo "         rather than docker.service) is the likeliest cause." >&2
   fi
   echo "==> Host units installed."
+  if [[ "${EYES_CLOUD_HOST:-}" == "1" ]]; then
+    return 0
+  fi
   echo "    *** THIS MACHINE WILL REBOOT NIGHTLY AT 03:00 LOCAL (±5 min). ***"
   echo "    That takes the VMS down with it. It is deliberate — C10/RIS-99, a rescue hook for"
   echo "    the Tailscale work — and it is skipped while an OTA bump is in flight."
@@ -1438,7 +1485,9 @@ install_remote_access() {
   return "$rc"
 }
 
-if ! install_remote_access; then
+if [[ "${EYES_CLOUD_HOST:-}" == "1" ]]; then
+  echo "==> EYES_CLOUD_HOST=1: skipping the independent tailnet path (a cloud VM, reached by its own SSH keys)."
+elif ! install_remote_access; then
   echo "WARNING: the independent tailnet path (C12/RIS-101) is NOT installed on this node" >&2
   echo "         — see above. The stack is up and this install is otherwise complete, but" >&2
   echo "         reaching this box still depends entirely on the VMS vendor's tailnet." >&2
@@ -1721,7 +1770,9 @@ install_riseops_account() {
   return 0
 }
 
-if ! install_riseops_account; then
+if [[ "${EYES_CLOUD_HOST:-}" == "1" ]]; then
+  echo "==> EYES_CLOUD_HOST=1: skipping the riseops account (a cloud VM, reached by its own SSH keys)."
+elif ! install_riseops_account; then
   echo "WARNING: Rise's own SSH account ($RISEOPS_USER) is NOT fully provisioned on this node" >&2
   echo "         — see above. The stack is up and this install is otherwise complete, but" >&2
   echo "         C12's independent access path does not exist here yet, so remote access to" >&2
@@ -1820,7 +1871,9 @@ install_cpu_policy() {
   return 0
 }
 
-if ! install_cpu_policy; then
+if [[ "${EYES_CLOUD_HOST:-}" == "1" ]]; then
+  : # a cloud VM: no thermald to take out of the loop
+elif ! install_cpu_policy; then
   echo "WARNING: thermald is still managing this CPU — see above. The stack is up and this" >&2
   echo "         install is otherwise complete, but detection may run heavily throttled." >&2
 fi
