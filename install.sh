@@ -46,7 +46,8 @@
 #    radius than the shared SA key A3 was built to remove, and nobody had decided on it.
 #    It is gone. The node's env is ten variables; the eight the control plane has any
 #    business knowing come from GET /device/v1/config, built from an explicit allowlist
-#    (A4-D5/A4-D12), of which precisely one pair (EYES_M2M_*) is a secret. The other two
+#    (A4-D5/A4-D12); since 2026-12-13 it holds no fleet-wide secret (ingest uses the device
+#    token, so the old EYES_M2M_* pair is no longer served). The other two
 #    are node-local pins written here (the release tag and the registry it came from). And the image pull is authenticated
 #    against OUR OWN door, so no GitHub credential reaches the node either (A4-D4).
 #
@@ -733,13 +734,6 @@ if $DOCKER run --rm --platform "$PLATFORM" -v "$IDENTITY_DIR:/app/identity:ro" \
     echo "       config/profile/$PROFILE.yaml (known: ${known:-none})." >&2
     echo "       Fix the device's node_env override, or pin a release that has that profile." >&2
     exit 1
-  fi
-  # Loud, because a node without it silently produces no customer data: the ingest
-  # credential is the one live secret /config delivers (A4-D9).
-  if ! grep -q '^EYES_M2M_CLIENT_SECRET=' "$ENV_FILE"; then
-    echo "WARNING: /config returned no EYES_M2M_* pair — this node cannot push to the" >&2
-    echo "         Rise Hub ingest API. Check the device door's --set-secrets mount" >&2
-    echo "         (deploy/frontdoor/deploy-device-door.sh, A4-D12)." >&2
   fi
 else
   echo "WARNING: no device identity, so no /config fetch. The stack will start with only" >&2
