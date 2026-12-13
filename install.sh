@@ -155,10 +155,13 @@ PLATFORM="${EYES_PLATFORM:-linux/amd64}"
 EYES_HOME="${EYES_HOME:-$(pwd)}"
 # Where the compose spec lives INSIDE the image (the docker cp source).
 IMAGE_COMPOSE="docker/docker-compose.yml"
-# Public device-door base URL. Defaults to the live Cloud Run door; override with the
-# EYES_DEVICE_DOOR_URL env var. Non-secret. Needed EARLY now (A4-2): the image pull itself
-# is authenticated against this door, not against a vendor registry.
-DOOR_URL="${EYES_DEVICE_DOOR_URL:-https://eyes-device-door-rj72it466a-nn.a.run.app}"
+# Public device-door base URL. Defaults to the Railway door (GCP->Railway phase 4,
+# 2026-12-13); override with the EYES_DEVICE_DOOR_URL env var. Non-secret. Needed EARLY now
+# (A4-2): the image pull itself is authenticated against this door, not against a vendor
+# registry, and the door's pull-token answer names the registry (Rise-CR,
+# risecr.riseautomation.ca). Documented fallback until GCP phase 8: the Cloud Run door,
+#   EYES_DEVICE_DOOR_URL=https://eyes-device-door-rj72it466a-nn.a.run.app
+DOOR_URL="${EYES_DEVICE_DOOR_URL:-https://door.riseautomation.ca}"
 
 command -v docker >/dev/null 2>&1 || { echo "ERROR: docker is required." >&2; exit 1; }
 command -v curl >/dev/null 2>&1 || { echo "ERROR: curl is required." >&2; exit 1; }
@@ -359,9 +362,8 @@ if [[ -z "$UPDATER_TAG" ]]; then
   echo >&2
   echo "       Tags come from .github/workflows/updater-build.yml, which publishes" >&2
   echo "       'updater-v*' tags ONLY and never 'latest'. List what exists:" >&2
-  echo "         gcloud artifacts docker images list \\" >&2
-  echo "           northamerica-northeast1-docker.pkg.dev/eyes-buffer/eyes-fleet/eyes-updater \\" >&2
-  echo "           --include-tags" >&2
+  echo "         crane ls risecr.riseautomation.ca/eyes-fleet/eyes-updater   (Rise-CR)" >&2
+  echo "         or https://github.com/RiseAutomation/Eyes/tags (updater-v*)" >&2
   exit 1
 fi
 echo "EYES_UPDATER_TAG=$UPDATER_TAG" >> "$ENV_FILE"
@@ -503,8 +505,7 @@ $DOCKER pull --platform "$PLATFORM" "$IMAGE"
 $DOCKER pull --platform "$PLATFORM" "$UPDATER_IMAGE" || {
   echo "ERROR: could not pull $UPDATER_IMAGE." >&2
   echo "       Does that tag exist? updater-build.yml publishes 'updater-v*' only:" >&2
-  echo "         gcloud artifacts docker images list \\" >&2
-  echo "           ${IMAGE_REPO}/eyes-updater --include-tags" >&2
+  echo "         crane ls ${IMAGE_REPO}/eyes-updater" >&2
   echo "       Nothing has changed on this node — the release is staged but not promoted." >&2
   exit 1
 }
