@@ -304,7 +304,7 @@ echo "EYES_STATE_ROOT=$EYES_HOME" >> "$ENV_FILE"
 # workers share, so node-local work (commit aggregation, which writes the local
 # bucket) runs on this node but off the dedicated inference workers. Unique per
 # node so it never collides if nodes are ever pointed at a shared broker. Set
-# EYES_MACHINE_ID in the Doppler config to pin a fixed value instead.
+# EYES_MACHINE_ID in the install env to pin a fixed value instead.
 #
 # A4-1: CARRIED FORWARD across releases. It used to live in docker/.env and survive
 # by accident (the file was never rewritten wholesale); a per-release env file would
@@ -597,7 +597,7 @@ if $DOCKER run --rm --platform "$PLATFORM" -v "$IDENTITY_DIR:/app/identity" "$IM
      sh -c 'test -f /app/identity/device_key.pem && test -f /app/identity/device.json'; then
   echo "==> Device identity already present ($IDENTITY_DIR) — skipping enrollment."
 elif [[ -n "${EYES_ENROLL_CREDENTIAL:-}" ]]; then
-  [[ -n "$DOOR_URL" ]] || { echo "ERROR: EYES_ENROLL_CREDENTIAL is set but no device-door URL. Set EYES_DEVICE_DOOR_URL (env or Doppler config)." >&2; exit 1; }
+  [[ -n "$DOOR_URL" ]] || { echo "ERROR: EYES_ENROLL_CREDENTIAL is set but no device-door URL. Set EYES_DEVICE_DOOR_URL in the env." >&2; exit 1; }
   echo "==> Enrolling device identity against ${DOOR_URL} …"
   if printf '%s\n' "$EYES_ENROLL_CREDENTIAL" | $DOCKER run --rm -i --platform "$PLATFORM" \
       -e EYES_DEVICE_DOOR_URL="$DOOR_URL" \
@@ -1509,7 +1509,8 @@ fi
 #
 # TWO CREDENTIALS, DELIBERATELY, WITH DIFFERENT JOBS:
 #   * the fleet Ed25519 PUBLIC key (EYES_RISEOPS_AUTHORIZED_KEY) — SSH ENTRY. One key on every
-#     node; its private half lives in Doppler `fleet-access`/`prd` and never touches a node.
+#     node; its private half is held by operators (Bitwarden, doc/fleet-access.md) and never
+#     touches a node.
 #   * a PER-NODE password (EYES_RISEOPS_SUDO_PASSWORD) — `sudo` ONLY, after entry. Minted by the
 #     device door on this node's first /config poll, so no human ever handles it. Per-node
 #     because a shared sudo password would make one node's compromise root on all of them.
@@ -1535,8 +1536,8 @@ fi
 # the plaintext column was acceptable in the first place.
 #
 # NEVER TOUCH THE GLOBAL `PasswordAuthentication`. It stays `yes`, deliberately: scripts/
-# ssh_node.sh authenticates to these boxes with a PASSWORD (`sshpass -e ssh`, credentials from
-# Doppler `fleet-access`), and it is the fleet's only current route in. A global flip would
+# ssh_node.sh --vendor authenticates to these boxes with the vendor account's PASSWORD (`sshpass -e
+# ssh`, logins in Bitwarden), and it is the fleet's break-glass route in. A global flip would
 # sever the lifeline on machines nobody can walk to. A `Match User riseops` block satisfies the
 # intent for the account this step creates and leaves the vendor's door alone.
 #
