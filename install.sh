@@ -81,7 +81,7 @@
 # factory bundle from the control plane at boot.
 #
 # What it does:
-#   1. Ask OUR OWN device door for a ~1h Artifact Registry pull token, `docker login`
+#   1. Ask OUR OWN device door for a ~1h Rise-CR pull token, `docker login`
 #      with it, pull the eyes-app image, log out. No GitHub credential of any kind
 #      reaches this node (A4-D4) and nothing durable is left in docker's config.json.
 #   2. Rehydrate the RELEASE DIR from the image (compose + config). Site metadata is
@@ -113,8 +113,8 @@
 # Tunables (env): EYES_HOME (default: current dir), EYES_IMAGE_TAG (default latest),
 #   EYES_ENROLL_CREDENTIAL (one-time device-enroll credential; may also be passed as the
 #   second positional arg; unused once enrolled),
-#   EYES_DEVICE_DOOR_URL (public device-door base URL; defaults to the live Cloud Run
-#   door — it is not a secret),
+#   EYES_DEVICE_DOOR_URL (public device-door base URL; defaults to the Railway door,
+#   https://door.riseautomation.ca — it is not a secret),
 #   EYES_REC_HOST / EYES_REC_CONTAINER (recordings dir overrides for a dev rig; normally
 #   delivered per-device by /config instead),
 #   EYES_SYSTEMD_DIR / EYES_LIBEXEC_DIR / EYES_HOST_CONF_DIR (where step 7 writes the host
@@ -160,8 +160,7 @@ IMAGE_COMPOSE="docker/docker-compose.yml"
 # 2026-12-13); override with the EYES_DEVICE_DOOR_URL env var. Non-secret. Needed EARLY now
 # (A4-2): the image pull itself is authenticated against this door, not against a vendor
 # registry, and the door's pull-token answer names the registry (Rise-CR,
-# risecr.riseautomation.ca). Documented fallback until GCP phase 8: the Cloud Run door,
-#   EYES_DEVICE_DOOR_URL=https://eyes-device-door-rj72it466a-nn.a.run.app
+# risecr.riseautomation.ca).
 DOOR_URL="${EYES_DEVICE_DOOR_URL:-https://door.riseautomation.ca}"
 
 command -v docker >/dev/null 2>&1 || { echo "ERROR: docker is required." >&2; exit 1; }
@@ -369,9 +368,9 @@ if [[ -z "$UPDATER_TAG" ]]; then
 fi
 echo "EYES_UPDATER_TAG=$UPDATER_TAG" >> "$ENV_FILE"
 
-# ── 1. Artifact Registry auth + pull (A4-2, A4-D4) ───────────────────────────
+# ── 1. Rise-CR auth + pull (A4-2, A4-D4) ───────────────────────────
 # NO GitHub credential of any kind reaches this node. The node presents its DEVICE
-# identity to our own device door and gets back a ~1h Artifact Registry token scoped to
+# identity to our own device door and gets back a ~1h Rise-CR token scoped to
 # the `eyes-fleet` repo — which holds only eyes-app and eyes-updater, never the
 # control-plane image (§8.1).
 #
@@ -397,7 +396,7 @@ json_field() {
 
 PULL_JSON=""
 if [[ -n "${EYES_ENROLL_CREDENTIAL:-}" ]]; then
-  echo "==> Requesting an Artifact Registry pull token (enroll credential) from $DOOR_URL …"
+  echo "==> Requesting a Rise-CR pull token (enroll credential) from $DOOR_URL …"
   # The credential goes in the JSON BODY, never the URL or argv: a query string lands in
   # access logs and argv lands in `ps`.
   PULL_JSON="$(printf '{"credential":"%s"}' "$EYES_ENROLL_CREDENTIAL" | curl -fsS \
@@ -420,7 +419,7 @@ elif [[ -n "$PRIOR_IMAGE" ]]; then
   # present identity as absent. That is the exact trap the enrollment check below is written
   # around, and it must not be reintroduced here. Whether an identity exists is settled by
   # MINTING with it, in-image, over the same mount — so the failure path says so instead.
-  echo "==> Requesting an Artifact Registry pull token (device identity, via $PRIOR_IMAGE) …"
+  echo "==> Requesting a Rise-CR pull token (device identity, via $PRIOR_IMAGE) …"
   # `eyes.ota.door` is the intended path and the one the suite covers — but it only exists in
   # an A4 image, and on every node's FIRST A4 install `$PRIOR_IMAGE` is by definition the
   # PRE-A4 image, which has no `eyes.ota` package at all (A4-28). So try the module, then fall
@@ -1516,14 +1515,14 @@ fi
 # human has to type it at a `sudo` prompt (migration 0005). That is only acceptable while it is
 # not also an ENTRY credential: sshd listens on 0.0.0.0:22, reachable from the site LAN and from
 # the vendor's tailnet, where three vendor-controlled machines can reach Contempo's :22 today. If
-# `riseops` took passwords, one Cloud SQL leak would be remote root on the fleet.
+# `riseops` took passwords, one registry-database leak would be remote root on the fleet.
 #
 # The sub-steps therefore run in RIS-108's order — the account and its key first (9a, 9b), then
 # the `Match User` drop-in (9c) — with ONE dependency layered on top that RIS-108 did not have to
 # state, because RIS-108 never mentions the password: the drop-in GATES the password. If the
 # drop-in could not be written, validated and reloaded, THE PASSWORD IS NOT SET AT ALL (9d). The
 # account is then reachable BY KEY and cannot `sudo` — the safe half-state — rather than a
-# password-accepting account whose plaintext copy sits in Cloud SQL.
+# password-accepting account whose plaintext copy sits in the registry database.
 #
 # Do not reorder 9c and 9d to "finish the account in one pass". That ordering was tried and
 # reverted (C12-2, 2026-08-24): it makes the gate unreachable, and the gate is the whole reason
